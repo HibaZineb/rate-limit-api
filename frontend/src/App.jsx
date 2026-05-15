@@ -42,32 +42,17 @@ export default function App() {
   const [windowInput, setWindowInput] = useState("");
   const [configSaving, setConfigSaving] = useState(false);
   const [configMessage, setConfigMessage] = useState("");
+  const [lastRefresh, setLastRefresh] = useState(null);
 
   useEffect(() => {
     let ws;
     let alive = true;
-    let pingTimer;
     const connect = () => {
       ws = new WebSocket(wsUrl());
-      ws.onopen = () => {
-        if (!alive) return;
-        setWsConnected(true);
-        // Keep-alive: certains reverse proxies coupent les WS inactifs
-        clearInterval(pingTimer);
-        pingTimer = setInterval(() => {
-          if (ws?.readyState === WebSocket.OPEN) {
-            try {
-              ws.send("ping");
-            } catch {
-              /* ignore */
-            }
-          }
-        }, 15000);
-      };
+      ws.onopen = () => alive && setWsConnected(true);
       ws.onclose = () => {
         if (!alive) return;
         setWsConnected(false);
-        clearInterval(pingTimer);
         setTimeout(connect, 2500);
       };
       ws.onmessage = (ev) => {
@@ -83,49 +68,51 @@ export default function App() {
     connect();
     return () => {
       alive = false;
-      clearInterval(pingTimer);
       ws?.close();
     };
   }, []);
 
-  const loadTraffic = useCallback(async (hours, signal) => {
+  const loadTraffic = useCallback(async (hours) => {
     const r = await fetch(`/api/dashboard/traffic?hours=${hours}`);
     if (!r.ok) return;
     const data = await r.json();
     setTrafficSeries(data.series || []);
+    setLastRefresh(new Date());
   }, []);
 
   useEffect(() => {
-    const ac = new AbortController();
-    loadTraffic(trafficHours, ac.signal);
+    loadTraffic(trafficHours);
   }, [trafficHours, loadTraffic]);
 
-  const loadLogs = useCallback(async (signal) => {
-    const r = await fetch("/api/dashboard/logs?limit=100", { signal });
-    if (!r.ok) return;
-    const data = await r.json();
-    setLogs(data.items || []);
+  // Rafraîchir automatiquement le trafic tous les 10 secondes
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadTraffic(trafficHours);
+    }, 10000);
+    
+    return () => clearInterval(interval);
+  }, [trafficHours, loadTraffic]);
+
+  useEffect(() => {
+    (async () => {
+      const r = await fetch("/api/dashboard/logs?limit=100");
+      if (!r.ok) return;
+      const data = await r.json();
+      setLogs(data.items || []);
+      setLastRefresh(new Date());
+    })();
+    
+    // Rafraîchir automatiquement tous les 5 secondes
+    const interval = setInterval(async () => {
+      const r = await fetch("/api/dashboard/logs?limit=100");
+      if (!r.ok) return;
+      const data = await r.json();
+      setLogs(data.items || []);
+      setLastRefresh(new Date());
+    }, 5000);
+    
+    return () => clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    loadLogs(ac.signal);
-    return () => ac.abort();
-  }, [loadLogs]);
-
-  // Rafraîchissement automatique (quasi temps réel) pour trafic + logs
-  useEffect(() => {
-    const ac = new AbortController();
-    const tick = () => {
-      loadTraffic(trafficHours, ac.signal);
-      loadLogs(ac.signal);
-    };
-    const id = setInterval(tick, 5000);
-    return () => {
-      clearInterval(id);
-      ac.abort();
-    };
-  }, [trafficHours, loadTraffic, loadLogs]);
 
   useEffect(() => {
     if (snapshot?.config) {
@@ -211,8 +198,15 @@ export default function App() {
             limit pour rester accessible.
           </p>
         </div>
-        <div className={`pill-live ${wsConnected ? "" : "off"}`}>
-          {wsConnected ? "Temps réel (WebSocket)" : "Reconnexion…"}
+        <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+          <div className={`pill-live ${wsConnected ? "" : "off"}`}>
+            {wsConnected ? "Temps réel (WebSocket)" : "Reconnexion…"}
+          </div>
+          {lastRefresh && (
+            <div className="muted" style={{ fontSize: "0.85rem" }}>
+              Rafraîchi : {lastRefresh.toLocaleTimeString("fr-FR")}
+            </div>
+          )}
         </div>
       </header>
 
