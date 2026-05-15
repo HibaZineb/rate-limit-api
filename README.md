@@ -12,9 +12,9 @@ Projet de **limitation de requêtes** (rate limiting) pour protéger une API con
 
 ## URLs (production)
 
-- **API**: `https://rate-limit-api-production.up.railway.app`
-- **Endpoint exemple**: `https://rate-limit-api-production.up.railway.app/users`
-- **Dashboard**: `https://rate-limit-api-production.up.railway.app/dashboard/`
+- **API**: `https://rate-limit-api-production-2b0a.up.railway.app`
+- **Endpoint exemple**: `https://rate-limit-api-production-2b0a.up.railway.app/users`
+- **Dashboard**: `https://rate-limit-api-production-2b0a.up.railway.app/dashboard/`
 
 ## Architecture (résumé)
 
@@ -95,13 +95,13 @@ Dans **Railway → Service API → Variables**:
 Envoie plus de `LIMIT` requêtes dans la fenêtre `WINDOW`:
 
 ```powershell
-1..15 | ForEach-Object { curl.exe -s -w " HTTP:%{http_code}`n" https://rate-limit-api-production.up.railway.app/users }
+1..15 | ForEach-Object { curl.exe -s -w " HTTP:%{http_code}`n" https://rate-limit-api-production-2b0a.up.railway.app/users }
 ```
 
 Test par utilisateur (header `user`):
 
 ```powershell
-1..12 | ForEach-Object { curl.exe -s -H "user: Ahmed" -w " HTTP:%{http_code}`n" https://rate-limit-api-production.up.railway.app/ }
+1..12 | ForEach-Object { curl.exe -s -H "user: Ahmed" -w " HTTP:%{http_code}`n" https://rate-limit-api-production-2b0a.up.railway.app/ }
 ```
 
 ## Tests (pytest)

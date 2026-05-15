@@ -1,0 +1,208 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\geometry{margin=2.3cm}
+
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  urlcolor=blue,
+  citecolor=blue
+}
+
+\lstdefinestyle{code}{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue},
+  commentstyle=\color{gray},
+  stringstyle=\color{teal},
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{black!20},
+  frameround=tttt,
+  tabsize=2
+}
+\lstset{style=code}
+
+\title{Rapport --- Rate Limiting API (FastAPI, Redis) + Dashboard}
+\author{Groupe : \underline{\hspace{6cm}} \qquad Module : Cloud Computing}
+\date{Avril 2026}
+
+\begin{document}
+\maketitle
+
+\section{Contexte et objectifs}
+L'objectif de ce projet est de concevoir une API REST protégée contre la surcharge et les abus grâce à un mécanisme de \emph{rate limiting}.
+Le système doit :
+\begin{itemize}[leftmargin=1.2em]
+  \item limiter le nombre de requêtes par \textbf{utilisateur} (header \texttt{user}) ou par \textbf{adresse IP},
+  \item refuser les requêtes au-delà de la limite (code HTTP \textbf{429}),
+  \item être déployé dans le cloud (\textbf{Railway}) et fonctionner avec un stockage \textbf{Redis} (production) ou \textbf{mémoire} (local).
+\end{itemize}
+En bonus, un \textbf{dashboard} web fournit une visualisation en temps réel du trafic, des utilisateurs actifs, des requêtes bloquées et des logs.
+
+\section{Architecture}
+\subsection{Vue d'ensemble}
+Le système est composé de trois blocs :
+\begin{enumerate}[leftmargin=1.2em]
+  \item \textbf{Backend FastAPI} : endpoints REST (ex. \texttt{/users}, \texttt{/products}).
+  \item \textbf{Middleware de limitation} : intercepte chaque requête ``métier'' et applique la règle de limitation.
+  \item \textbf{Stockage des hits} : Redis (production) ou mémoire (développement local sans Redis).
+\end{enumerate}
+
+\subsection{Schéma d'architecture (texte)}
+\begin{verbatim}
+Client
+  |
+  |  HTTP (GET /users, /products, /)
+  v
+FastAPI (main.py)
+  |
+  |-- Middleware rate limit + métriques
+  |       |
+  |       +--> Rate limiter (rate_limiter.py)
+  |              - Backend Redis (prod) via REDIS_URL
+  |              - Backend mémoire (local) via RATE_LIMIT_BACKEND=memory
+  |
+  +--> Endpoint (réponse 200/...)
+  |
+  +--> (si dépassement) réponse 429
+  |
+  +--> Dashboard:
+        - statiques: /dashboard/ (static/dashboard)
+        - API: /api/dashboard/*
+        - WebSocket: /api/dashboard/ws (temps réel)
+\end{verbatim}
+
+\subsection{Composants du projet}
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{\texttt{main.py}} : application FastAPI, middleware, montage des fichiers statiques du dashboard.
+  \item \textbf{\texttt{rate\_limiter.py}} : logique de rate limiting (Redis ou mémoire), gestion des erreurs, logs.
+  \item \textbf{\texttt{config\_store.py}} : lecture et modification des paramètres \texttt{LIMIT} et \texttt{WINDOW}.
+  \item \textbf{\texttt{metrics.py}} : collecte de métriques (requêtes/min, 429/min, actifs, logs).
+  \item \textbf{\texttt{dashboard\_routes.py}} : routes REST du dashboard + WebSocket temps réel.
+  \item \textbf{\texttt{static/dashboard/}} : build front (React) servi par FastAPI.
+\end{itemize}
+
+\section{Logique de limitation (Rate Limiting)}
+\subsection{Identification du client}
+Le système choisit une clé d'identification \texttt{client\_key} :
+\begin{itemize}[leftmargin=1.2em]
+  \item Si le header \texttt{user} est présent, \textbf{la limite s'applique par utilisateur}.
+  \item Sinon, \textbf{la limite s'applique par IP}.
+  \item En production derrière un proxy (Railway), le header \texttt{X-Forwarded-For} est utilisé (première IP), sinon \texttt{request.client.host}.
+\end{itemize}
+
+\subsection{Fenêtre glissante}
+Le projet implémente un \textbf{sliding window} :
+\begin{itemize}[leftmargin=1.2em]
+  \item Les requêtes sont stockées sous forme de timestamps (secondes).
+  \item Avant de compter, on retire les timestamps plus anciens que \texttt{WINDOW}.
+  \item Si le nombre de requêtes restantes est \(\ge\) \texttt{LIMIT}, on bloque (HTTP 429).
+\end{itemize}
+
+\subsection{Backend Redis (production)}
+En production, Redis est utilisé pour partager l'état entre instances :
+\begin{itemize}[leftmargin=1.2em]
+  \item Clé : \texttt{rate:\{client\_key\}}
+  \item Structure : \textbf{Sorted Set} (ZSET) contenant les timestamps.
+  \item Opérations : suppression des timestamps expirés (\texttt{ZREMRANGEBYSCORE}), comptage (\texttt{ZCARD}), ajout (\texttt{ZADD}), TTL (\texttt{EXPIRE}).
+\end{itemize}
+La variable \texttt{REDIS\_URL} (Railway) est prioritaire.
+
+\subsection{Backend mémoire (local)}
+En local, si Redis n'est pas disponible, le mode mémoire est activable via :
+\begin{verbatim}
+RATE_LIMIT_BACKEND=memory
+\end{verbatim}
+Ce mode conserve en RAM une liste de timestamps par client.
+Il est adapté à la démonstration et au développement mais n'est \textbf{pas recommandé en multi-instance} (chaque instance a son propre compteur).
+
+\subsection{Blocage (HTTP 429) et gestion d'erreurs}
+\begin{itemize}[leftmargin=1.2em]
+  \item Dépassement : \textbf{HTTP 429} avec \texttt{\{"detail": "Trop de requêtes"\}}.
+  \item Redis indisponible : \textbf{HTTP 503} avec un message d'aide, et logs d'erreur.
+\end{itemize}
+
+\section{Choix techniques}
+\subsection{Pourquoi FastAPI ?}
+FastAPI offre :
+\begin{itemize}[leftmargin=1.2em]
+  \item un serveur ASGI performant,
+  \item des middlewares simples à intégrer,
+  \item une documentation automatique (OpenAPI / Swagger),
+  \item une bonne compatibilité cloud (Railway).
+\end{itemize}
+
+\subsection{Pourquoi Redis en production ?}
+Redis est adapté au rate limiting car :
+\begin{itemize}[leftmargin=1.2em]
+  \item il est rapide (in-memory),
+  \item il permet le partage d'état entre plusieurs instances,
+  \item il fournit des structures utiles (ZSET) et une expiration (TTL).
+\end{itemize}
+
+\subsection{Variables d'environnement}
+Les paramètres principaux :
+\begin{itemize}[leftmargin=1.2em]
+  \item \texttt{LIMIT} : nombre maximal de requêtes dans la fenêtre.
+  \item \texttt{WINDOW} : taille de la fenêtre (secondes).
+  \item \texttt{REDIS\_URL} : URL Redis (Railway).
+  \item \texttt{RATE\_LIMIT\_BACKEND=memory} : mode local sans Redis.
+\end{itemize}
+
+\subsection{Déploiement Railway}
+Le projet est déployé sur Railway avec :
+\begin{itemize}[leftmargin=1.2em]
+  \item une URL publique d'API,
+  \item un service Redis connecté via \texttt{REDIS\_URL} (variable de service),
+  \item un dashboard servi sur \texttt{/dashboard/}.
+\end{itemize}
+
+\section{Dashboard (bonus)}
+Le dashboard fournit :
+\begin{itemize}[leftmargin=1.2em]
+  \item vue globale : trafic/min, 429/min, utilisateurs actifs,
+  \item vue par utilisateur/IP : usage, limite, restantes, statut,
+  \item logs : timestamp, client, endpoint, code retour,
+  \item mise à jour temps réel via WebSocket.
+\end{itemize}
+Note : les métriques et logs du dashboard sont stockés en mémoire dans l'application (suffisant pour la soutenance, mais non persisté).
+
+\section{Tests}
+Des tests automatisés \textbf{pytest} valident le comportement du rate limiting :
+\begin{itemize}[leftmargin=1.2em]
+  \item requêtes sous la limite : 200,
+  \item dépassement : 429,
+  \item isolation par header \texttt{user},
+  \item utilisation de \texttt{X-Forwarded-For}.
+\end{itemize}
+Les tests forcent le backend mémoire pour être reproductibles sans Redis.
+
+\section{Conclusion}
+Le projet respecte le cahier des charges :
+\begin{itemize}[leftmargin=1.2em]
+  \item API FastAPI fonctionnelle,
+  \item middleware de limitation et blocage automatique (429),
+  \item stockage Redis en production (Railway) et mémoire en local,
+  \item bonus : dashboard et logs.
+\end{itemize}
+Les principales améliorations possibles seraient la persistance des métriques du dashboard (Redis), et un durcissement sécurité (CORS strict, authentification si nécessaire).
+
+\section*{Annexe : compilation}
+Compiler en PDF avec \texttt{pdflatex} :
+\begin{verbatim}
+pdflatex rapport.tex
+\end{verbatim}
+
+\end{document}
+

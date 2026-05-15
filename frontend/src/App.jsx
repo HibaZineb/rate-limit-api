@@ -42,6 +42,7 @@ export default function App() {
   const [windowInput, setWindowInput] = useState("");
   const [configSaving, setConfigSaving] = useState(false);
   const [configMessage, setConfigMessage] = useState("");
+  const [lastRefresh, setLastRefresh] = useState(null);
 
   useEffect(() => {
     let ws;
@@ -76,10 +77,20 @@ export default function App() {
     if (!r.ok) return;
     const data = await r.json();
     setTrafficSeries(data.series || []);
+    setLastRefresh(new Date());
   }, []);
 
   useEffect(() => {
     loadTraffic(trafficHours);
+  }, [trafficHours, loadTraffic]);
+
+  // Rafraîchir automatiquement le trafic tous les 10 secondes
+  useEffect(() => {
+    const interval = setInterval(() => {
+      loadTraffic(trafficHours);
+    }, 10000);
+    
+    return () => clearInterval(interval);
   }, [trafficHours, loadTraffic]);
 
   useEffect(() => {
@@ -88,7 +99,19 @@ export default function App() {
       if (!r.ok) return;
       const data = await r.json();
       setLogs(data.items || []);
+      setLastRefresh(new Date());
     })();
+    
+    // Rafraîchir automatiquement tous les 5 secondes
+    const interval = setInterval(async () => {
+      const r = await fetch("/api/dashboard/logs?limit=100");
+      if (!r.ok) return;
+      const data = await r.json();
+      setLogs(data.items || []);
+      setLastRefresh(new Date());
+    }, 5000);
+    
+    return () => clearInterval(interval);
   }, []);
 
   useEffect(() => {
@@ -175,8 +198,15 @@ export default function App() {
             limit pour rester accessible.
           </p>
         </div>
-        <div className={`pill-live ${wsConnected ? "" : "off"}`}>
-          {wsConnected ? "Temps réel (WebSocket)" : "Reconnexion…"}
+        <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
+          <div className={`pill-live ${wsConnected ? "" : "off"}`}>
+            {wsConnected ? "Temps réel (WebSocket)" : "Reconnexion…"}
+          </div>
+          {lastRefresh && (
+            <div className="muted" style={{ fontSize: "0.85rem" }}>
+              Rafraîchi : {lastRefresh.toLocaleTimeString("fr-FR")}
+            </div>
+          )}
         </div>
       </header>
 
